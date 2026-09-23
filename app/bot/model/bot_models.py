@@ -60,6 +60,9 @@ class UserPosts(SQLModel, table=True):
     # (the time the *original* post was published, not when the admin forwarded it).
     # Drives the "newest first" Posted At property in Notion databases.
     original_post_date: Optional[datetime] = Field(default=None)
+    # Naive-UTC time this post was last served by Random / the daily feed.
+    # None = never shown. Drives the no-repeat window in random_service.
+    last_shown_at: Optional[datetime] = Field(default=None)
 
     user_id: int = Field(foreign_key="user.id")
     channel_id: Optional[int] = Field(default=None, foreign_key="channel.id")

@@ -1,35 +1,30 @@
 """Picking a genuinely random post — "surprise me" over the whole archive.
 
-Three things separate this from a bare `random.choice(all_posts)`:
+Two things separate this from a bare `random.choice(all_posts)`:
 
 1. **Entropy source.** `random.SystemRandom` draws from the OS CSPRNG
    (`os.urandom`) instead of Mersenne Twister, and its `choice()` uses
    rejection sampling, so there is no modulo bias and no seed to predict.
 
-2. **Two-stage sampling.** A bucket (channel) is drawn first, then a post
-   within it. Uniform-over-posts would be dominated by whichever channel you
-   forward most: with one 500-post channel and twenty 5-post channels, 83% of
-   rolls would come from that single channel. Two-stage gives every channel an
-   equal turn, which is what makes the button feel like it's showing you the
-   whole archive. Poems and user quotes (no channel) form one extra bucket, so
-   nothing you've saved is unreachable.
+2. **Shuffle deck, not independent draws.** Independent draws repeat far
+   sooner than intuition expects (the birthday problem), which reads as "the
+   random is broken". Instead every post records when it was last shown
+   (`UserPosts.last_shown_at`, persisted, so redeploys don't reset it), and a
+   pick is drawn uniformly from only the least-recently-shown slice of the
+   archive. A post that was just shown drops to the back of the line and can't
+   come back until most of the archive has had its turn.
 
-3. **No near-repeats.** Independent draws repeat far sooner than intuition
-   expects — with 30 posts there's already a ~50% chance of a repeat within
-   7 rolls (the birthday problem), which reads as "the random is broken" even
-   though it's perfectly uniform. Recently shown posts are therefore excluded
-   from the pool until the history window rolls over, the way a music player's
-   shuffle does. The window scales with archive size so small archives don't
-   exclude themselves into a corner.
-
-History is per-process, not persisted: it's a UX nicety, and losing it on
-redeploy costs at most one repeated post.
+Every post has equal odds. An earlier version gave every *channel* equal odds
+first; with many one-post channels that made those few posts come back every
+few days while posts in big channels barely surfaced.
 """
 
 import logging
+from datetime import datetime
 from random import SystemRandom
-from typing import List, Optional
+from typing import Optional
 
+from bot.model.bot_models import utcnow_naive
 from bot.text_utils import esc
 from container import services
 
@@ -38,82 +33,43 @@ _log = logging.getLogger(__name__)
 # OS-backed CSPRNG. Instantiated once; it holds no seed state to reuse.
 _rng = SystemRandom()
 
-# Never exclude more than this many posts, however large the archive.
-_MAX_HISTORY = 25
-
-# Post ids shown recently, oldest first.
-_recent: List[int] = []
-
-
-def _history_cap(total_posts: int) -> int:
-    """How many recent posts to exclude.
-
-    Capped at half the archive so a small collection can't exclude every
-    candidate and force a reset on every single press.
-    """
-    return max(1, min(_MAX_HISTORY, total_posts // 2))
+# Share of the archive, least recently shown first, that a pick is drawn from.
+# A post just shown can't return for at least (1 - this) * archive-size picks;
+# smaller is more regular, larger feels more random. On average every post
+# still comes round once per archive-size picks either way.
+_POOL_FRACTION = 0.25
 
 
-def _bucket_sort_key(key: Optional[int]):
-    # `sorted()` can't compare None with int, and we need a stable ordered
-    # list to hand to choice(). The un-channeled bucket sorts last.
-    return (key is None, key or 0)
+def _pool_size(total_posts: int) -> int:
+    return max(1, round(total_posts * _POOL_FRACTION))
 
 
 def pick_random_post_id() -> Optional[int]:
-    """Return a post id: uniform over buckets, then history-aware within one.
+    """Return a post id drawn uniformly from the least-recently-shown slice.
 
-    Bucket choice deliberately happens BEFORE the history filter. Filtering
-    first would let the window empty a small channel entirely (a 5-post channel
-    is fully covered by a 25-post history) and drop it from the draw, handing
-    the extra probability to whichever channels are big enough to always have
-    a live candidate. Choosing the bucket first keeps every channel exactly
-    equally likely no matter its size.
+    Never-shown posts count as the oldest. Posts tied with the slice's
+    cut-off are all included rather than trimmed by id, so on a fresh archive
+    (everything never shown) the draw is over the whole unseen set instead of
+    whichever ids happen to sort first.
 
     Returns None only when the archive holds no posts at all.
     """
-    buckets = services.db.list_post_ids_grouped_by_channel()
-    buckets = {key: ids for key, ids in buckets.items() if ids}
-    if not buckets:
+    rows = services.db.list_post_ids_with_last_shown()
+    if not rows:
         return None
 
-    total = sum(len(ids) for ids in buckets.values())
-    last = _recent[-1] if _recent else None
-
-    # Skip any bucket whose ONLY post is the one just shown: picking it would
-    # force a visible back-to-back repeat, and an archive with many one-post
-    # channels hits that case often enough to make the button look broken.
-    # This is the narrowest possible exclusion — a bucket is skipped only when
-    # it cannot produce anything else — so bucket uniformity is untouched
-    # except for the single draw following that bucket's own selection.
-    eligible = {
-        key: ids for key, ids in buckets.items() if any(pid != last for pid in ids)
-    }
-    if not eligible:
-        # The whole archive is one post; repeating it is the only option.
-        eligible = buckets
-
-    bucket = eligible[_rng.choice(sorted(eligible, key=_bucket_sort_key))]
-
-    excluded = set(_recent)
-    candidates = [pid for pid in bucket if pid not in excluded]
-    if not candidates:
-        # Every post in this bucket is inside the history window. Rather than
-        # reroll the bucket (which would reintroduce the size bias), drop only
-        # the most recent post. `eligible` guarantees this leaves something.
-        candidates = [pid for pid in bucket if pid != last] or list(bucket)
+    rows.sort(key=lambda row: _age_key(row[1]))
+    cutoff = _age_key(rows[_pool_size(len(rows)) - 1][1])
+    candidates = [post_id for post_id, shown in rows if _age_key(shown) <= cutoff]
 
     post_id = _rng.choice(candidates)
-    _remember(post_id, total)
+    services.db.mark_post_shown(post_id, utcnow_naive())
     return post_id
 
 
-def _remember(post_id: int, total_posts: int) -> None:
-    if post_id in _recent:
-        _recent.remove(post_id)
-    _recent.append(post_id)
-    cap = _history_cap(total_posts)
-    del _recent[:-cap]
+def _age_key(shown: Optional[datetime]):
+    # `sorted()` can't compare None with datetime; never-shown sorts first.
+    return (shown is not None, shown or datetime.min)
 
 
 def pick_random_post():
@@ -131,11 +87,6 @@ def pick_random_post():
             return post
         _log.info("Random pick hit a vanished post id %s; retrying", post_id)
     return None
-
-
-def reset_history() -> None:
-    """Drop the no-repeat window (used by tests)."""
-    _recent.clear()
 
 
 # ----- Presentation ----------------------------------------------------------

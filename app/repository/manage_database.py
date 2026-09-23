@@ -113,6 +113,13 @@ class DatabaseManager:
             username = next((c for c in columns if c["name"] == "username"), None)
             if username is not None and not username.get("nullable", True):
                 self._rebuild_user_table_nullable_username()
+        if "userposts" in inspector.get_table_names():
+            existing = {col["name"] for col in inspector.get_columns("userposts")}
+            if "last_shown_at" not in existing:
+                with self._engine.begin() as conn:
+                    conn.execute(text(
+                        "ALTER TABLE userposts ADD COLUMN last_shown_at DATETIME"
+                    ))
 
     def _rebuild_user_table_nullable_username(self) -> None:
         """Relax the legacy NOT NULL on user.username (Telegram accounts don't
@@ -409,22 +416,26 @@ class DatabaseManager:
 
     # RANDOM PICKING
 
-    def list_post_ids_grouped_by_channel(self) -> dict:
-        """Return {channel_id: [post_id, ...]} across every post, in ONE query.
+    def list_post_ids_with_last_shown(self) -> list[tuple[int, "datetime | None"]]:
+        """Return [(post_id, last_shown_at), ...] for every post, in ONE query.
 
-        `channel_id` is None for poems / user quotes, which therefore form a
-        single extra bucket. Only ids are read (never bodies), so this stays
-        cheap enough to run per button press for a personal-scale archive.
+        Only ids and timestamps are read (never bodies), so this stays cheap
+        enough to run per button press for a personal-scale archive.
         """
         with Session(self._engine) as session:
             rows = session.execute(
-                select(UserPosts.channel_id, UserPosts.id)
+                select(UserPosts.id, UserPosts.last_shown_at)
             ).all()
-        buckets: dict = {}
-        for channel_id, post_id in rows:
-            key = int(channel_id) if channel_id is not None else None
-            buckets.setdefault(key, []).append(int(post_id))
-        return buckets
+        return [(int(post_id), shown) for post_id, shown in rows]
+
+    def mark_post_shown(self, post_id: int, when: "datetime") -> None:
+        with Session(self._engine) as session:
+            post = session.get(UserPosts, post_id)
+            if post is None:
+                return
+            post.last_shown_at = when
+            session.add(post)
+            session.commit()
 
     # TAGS
 
