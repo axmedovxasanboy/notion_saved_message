@@ -17,7 +17,7 @@ from notion import notion_service as notion_api
 from .handlers import (
     callback_query, channels, favorites, forward, random_post, settings, start, tags,
 )
-from .services import notion_service, random_feed_service, sync_service
+from .services import checkin_service, notion_service, random_feed_service, sync_service
 
 _log = logging.getLogger(__name__)
 
@@ -343,6 +343,13 @@ async def random_post_cbq(query: CallbackQuery) -> None:
     await random_post.reroll(query, handler_bot)
 
 
+# ----- Daily check-in decision (Yuborish / Ertaga qoldirish) -----
+
+@dp.callback_query(F.data.startswith("CHECKIN_"))
+async def checkin_cbq(query: CallbackQuery) -> None:
+    await checkin_service.handle_callback(query, handler_bot)
+
+
 # ---------------------------------------------------------------------------
 # Startup work shared by both run modes
 # ---------------------------------------------------------------------------
@@ -380,6 +387,7 @@ async def run_polling() -> None:
     await _bootstrap()
     _spawn(sync_service.auto_sync_loop())
     _spawn(random_feed_service.random_feed_loop(handler_bot))
+    _spawn(checkin_service.checkin_loop(handler_bot))
     # Drop any webhook a previous production deploy registered, otherwise
     # Telegram keeps delivering by webhook and long polling errors with 409.
     await handler_bot.delete_webhook(drop_pending_updates=False)
@@ -413,6 +421,9 @@ def run_webhook() -> None:
         app["random_feed_task"] = asyncio.create_task(
             random_feed_service.random_feed_loop(handler_bot)
         )
+        app["checkin_task"] = asyncio.create_task(
+            checkin_service.checkin_loop(handler_bot)
+        )
         await handler_bot.set_webhook(
             webhook_url,
             secret_token=secret,
@@ -421,7 +432,7 @@ def run_webhook() -> None:
         _log.info("Webhook set to %s", webhook_url)
 
     async def on_shutdown(app: web.Application) -> None:
-        for key in ("sync_task", "random_feed_task"):
+        for key in ("sync_task", "random_feed_task", "checkin_task"):
             task = app.get(key)
             if task is not None:
                 task.cancel()
