@@ -13,7 +13,7 @@ from aiogram.types import CallbackQuery, Message
 
 from bot import keyboards
 from bot.model.bot_models import UserPosts
-from bot.services import tags_service, user_service
+from bot.services import review_service, tags_service, user_service
 from bot.text_utils import esc
 from container import services
 
@@ -138,6 +138,25 @@ async def request_post_tags(query: CallbackQuery, bot: Bot) -> None:
     await bot.answer_callback_query(query.id)
 
 
+async def require_tags(bot: Bot, chat_id: str, post_id: int) -> None:
+    """Ask for tags after some other action on the post the "In order" feed is
+    waiting on. Tagging is mandatory there: without a tag the post comes back.
+
+    No-op in random mode, for any other post, and once the post has a tag."""
+    user = user_service.get_user_by_chat_id(chat_id)
+    if not review_service.is_current(user, post_id) or not review_service.needs_tag(post_id):
+        return
+
+    user.awaiting_action = f"edit_post_tags:{post_id}"
+    user.awaiting_title_for_message_id = None
+    user_service.save_or_update_user(user=user)
+    await bot.send_message(
+        chat_id,
+        "🏷 <b>This post still needs a tag</b> — it keeps coming back until it has one.\n"
+        "Send the tags as your next message, e.g. <code>#love #history</code>.",
+    )
+
+
 async def apply_tags_input(
     message: Message, bot: Bot, post: UserPosts, raw: str,
 ) -> None:
@@ -160,9 +179,23 @@ async def apply_tags_input(
         # which is treated the same as an explicit clear.
         text = "🏷 No usable tags in that message — this post now has none."
 
+    left = 0
+    if review_service.is_current(user, post.id):
+        if stored:
+            left = review_service.remaining()
+            text += (
+                f"\n✅ Done. {left} post(s) left. The next one comes at its usual time, "
+                "or tap the button below."
+                if left else "\n🎉 Done — that was the last untagged post."
+            )
+        else:
+            text += "\n⚠️ A tag is required, so this post will come back."
+
     await bot.send_message(
         chat_id, text,
-        reply_markup=keyboards.get_post_detail_keyboard(post, is_favorite=is_favorite),
+        reply_markup=keyboards.get_post_detail_keyboard(
+            post, is_favorite=is_favorite, include_next=left > 0,
+        ),
     )
 
 

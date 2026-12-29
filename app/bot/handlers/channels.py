@@ -6,7 +6,7 @@ from aiogram import Bot
 from aiogram.types import CallbackQuery, Message
 
 from bot import keyboards
-from bot.handlers import tags
+from bot.handlers import review, tags
 from bot.model.bot_models import BotSteps, Channel
 from bot.services import bot_message_service, channel_service, favorites_service, user_service
 from bot.text_utils import esc
@@ -408,6 +408,7 @@ async def execute_post_move(query: CallbackQuery, bot: Bot) -> None:
         bot, query, post, is_favorite=is_favorite,
         reply_markup=keyboards.get_post_detail_keyboard(post, is_favorite=is_favorite),
     )
+    await tags.require_tags(bot, str(query.message.chat.id), post.id)
 
 
 async def request_post_merge(query: CallbackQuery, bot: Bot) -> None:
@@ -515,6 +516,8 @@ async def execute_post_merge(query: CallbackQuery, bot: Bot) -> None:
         bot, query, kept, is_favorite=is_favorite,
         reply_markup=keyboards.get_post_detail_keyboard(kept, is_favorite=is_favorite),
     )
+    await tags.require_tags(bot, str(query.message.chat.id), kept.id)
+    await review.offer_next(bot, str(query.message.chat.id), kept.id)
 
 
 async def request_delete_post(query: CallbackQuery, bot: Bot) -> None:
@@ -549,6 +552,7 @@ async def execute_delete_post(query: CallbackQuery, bot: Bot) -> None:
         await bot.answer_callback_query(query.id, text=f"Delete failed: {exc}"[:200], show_alert=True)
         return
     await bot.answer_callback_query(query.id, text="Deleted.")
+    await review.offer_next(bot, str(query.message.chat.id), post_id)
     if channel_id is not None:
         channel = channel_service.get_channel(channel_id)
         if channel is not None:
@@ -644,6 +648,7 @@ async def handle_text_input(message: Message, bot: Bot) -> bool:
             chat_id, f"Title updated: <b>{esc(post.saved_title)}</b>",
             reply_markup=keyboards.get_post_detail_keyboard(post, is_favorite=is_fav),
         )
+        await tags.require_tags(bot, chat_id, post.id)
         return True
 
     if action == "edit_post_tags":

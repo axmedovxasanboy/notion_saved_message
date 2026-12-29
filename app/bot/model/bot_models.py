@@ -100,6 +100,11 @@ class User(SQLModel, table=True):
     # double-sending a slot.
     random_feed_date: Optional[str] = Field(default=None)
     random_feed_sent: int = Field(default=0, nullable=False)
+    # What the daily feed serves: "random" picks, or "sequential" — the archive
+    # in order, each post repeated until it is tagged. See bot.services.review_service.
+    feed_mode: str = Field(default="random", nullable=False)
+    # The post the sequential feed is currently waiting on; None = pick the next.
+    review_post_id: Optional[int] = Field(default=None)
 
     posts: List["UserPosts"] = Relationship(back_populates="user")
 

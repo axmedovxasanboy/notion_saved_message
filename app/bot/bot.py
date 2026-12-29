@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 from notion import notion_service as notion_api
 
 from .handlers import (
-    callback_query, channels, favorites, forward, random_post, settings, start, tags,
+    callback_query, channels, favorites, forward, random_post, review, settings, start, tags,
 )
 from .services import checkin_service, notion_service, random_feed_service, sync_service
 
@@ -341,6 +341,13 @@ async def tag_posts_cbq(query: CallbackQuery) -> None:
 @dp.callback_query(F.data == "RANDOM_POST")
 async def random_post_cbq(query: CallbackQuery) -> None:
     await random_post.reroll(query, handler_bot)
+
+
+# ----- "In order" feed -----
+
+@dp.callback_query(F.data == "REVIEW_NEXT")
+async def review_next_cbq(query: CallbackQuery) -> None:
+    await review.show_next(query, handler_bot)
 
 
 # ----- Daily check-in decision (Yuborish / Ertaga qoldirish) -----

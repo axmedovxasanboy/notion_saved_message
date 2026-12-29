@@ -6,7 +6,7 @@ from aiogram.types import CallbackQuery, Message
 
 from bot import keyboards
 from bot.model.bot_models import BotSteps, User
-from bot.services import random_feed_service, user_service
+from bot.services import random_feed_service, review_service, user_service
 
 ADMIN_CHAT_ID = os.getenv("CHAT_ID")
 
@@ -47,6 +47,12 @@ async def handle_callback(query: CallbackQuery, bot: Bot) -> None:
         current = user.posts_sort_order or "desc"
         new_order = "asc" if current == "desc" else "desc"
         user = user_service.set_posts_sort_order(user, new_order)
+    elif data.startswith("SET_FEED_MODE_"):
+        try:
+            user = user_service.set_feed_mode(user, data.replace("SET_FEED_MODE_", "", 1))
+        except ValueError as exc:
+            await bot.answer_callback_query(query.id, text=str(exc), show_alert=True)
+            return
     elif data.startswith("SET_RANDOM_"):
         count = _parse_int(data, "SET_RANDOM_")
         if count is None:
@@ -63,12 +69,16 @@ async def handle_callback(query: CallbackQuery, bot: Bot) -> None:
         await bot.answer_callback_query(query.id)
         return
 
-    await bot.edit_message_text(
-        text=_format(user),
-        chat_id=query.message.chat.id,
-        message_id=query.message.message_id,
-        reply_markup=keyboards.get_settings_keyboard(user),
-    )
+    try:
+        await bot.edit_message_text(
+            text=_format(user),
+            chat_id=query.message.chat.id,
+            message_id=query.message.message_id,
+            reply_markup=keyboards.get_settings_keyboard(user),
+        )
+    except Exception as exc:  # noqa: BLE001 — tapping the already-selected option changes nothing
+        if "message is not modified" not in str(exc).lower():
+            raise
     await bot.answer_callback_query(query.id, text="Saved.")
 
 
@@ -90,9 +100,17 @@ def _format(user: User) -> str:
         if (user.posts_sort_order or "desc") == "desc"
         else "Oldest first (by post date)"
     )
+    sequential = review_service.is_sequential(user)
+    if sequential:
+        mode_label = (
+            f"In order, {review_service.remaining()} post(s) left "
+            "(each one repeats until you tag or delete it)"
+        )
+    else:
+        mode_label = "Random"
     feed = user.random_feed_count or 0
     if feed <= 0:
-        feed_label = "Off"
+        feed_label = "Off — nothing is sent" if sequential else "Off"
     else:
         feed_label = (
             f"{feed} per day, "
@@ -106,7 +124,8 @@ def _format(user: User) -> str:
         f"💾 Auto-save forwards: <b>{save_label}</b>\n"
         f"🗓 Posts order: <b>{sort_label}</b>\n"
         f"⏰ Auto-sync from Notion: <b>{sync_label}</b>\n"
-        f"🎲 Daily random posts: <b>{feed_label}</b>"
+        f"{'📖' if sequential else '🎲'} Feed mode: <b>{mode_label}</b>\n"
+        f"📬 Daily posts: <b>{feed_label}</b>"
     )
 
 

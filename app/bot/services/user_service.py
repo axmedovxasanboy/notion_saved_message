@@ -81,6 +81,14 @@ def set_random_feed_count(user: User, count: int) -> User:
     return bot_repository.update_user(user)
 
 
+def set_feed_mode(user: User, mode: str) -> User:
+    """"random" or "sequential" — what the daily feed serves at its slots."""
+    if mode not in ("random", "sequential"):
+        raise ValueError(f"Unsupported feed mode: {mode}")
+    user.feed_mode = mode
+    return bot_repository.update_user(user)
+
+
 def set_posts_sort_order(user: User, order: str) -> User:
     if order not in ("desc", "asc"):
         raise ValueError(f"Unsupported sort order: {order}")

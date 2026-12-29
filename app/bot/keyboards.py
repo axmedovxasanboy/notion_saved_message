@@ -80,6 +80,10 @@ def get_forward_message_cbq(forwarded_message_id: str, post: UserPosts) -> Inlin
 CHANNELS_PER_PAGE = 8
 POSTS_PER_PAGE = 8
 
+# "Open the next post now" in the "In order" feed (bot.handlers.review).
+REVIEW_NEXT = "REVIEW_NEXT"
+_NEXT_LABEL = "Keyingisi ▶️"
+
 
 def paginate_channels(channels: List[Channel], page: int) -> tuple[List[Channel], int, int]:
     """Return (channels_for_this_page, clamped_page, total_pages).
@@ -206,10 +210,12 @@ def get_channel_posts_keyboard(
 
 def get_post_detail_keyboard(
     post: UserPosts, is_favorite: bool = False, from_post_page: int = 0,
-    include_random: bool = False,
+    include_random: bool = False, include_next: bool = False,
 ) -> InlineKeyboardMarkup:
     """The full action set for one post. `include_random` appends a reroll
-    button, used when the post was reached from the Random screen.
+    button, used when the post was reached from the Random screen;
+    `include_next` appends "Keyingisi ▶️", used once the "In order" feed is
+    done with the post.
 
     Row widths are accumulated alongside the buttons rather than hardcoded,
     so an optional button can't silently shift the layout of the ones after it.
@@ -247,7 +253,17 @@ def get_post_detail_keyboard(
         builder.button(text="🎲 Another random", callback_data="RANDOM_POST")
         rows.append(1)
 
+    if include_next:
+        builder.button(text=_NEXT_LABEL, callback_data=REVIEW_NEXT)
+        rows.append(1)
+
     builder.adjust(*rows)
+    return builder.as_markup()
+
+
+def get_next_post_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text=_NEXT_LABEL, callback_data=REVIEW_NEXT)
     return builder.as_markup()
 
 
@@ -357,11 +373,22 @@ def get_settings_keyboard(user: User) -> InlineKeyboardMarkup:
         marker = " ✓" if user.auto_sync_interval_minutes == minutes else ""
         builder.button(text=f"{label}{marker}", callback_data=f"SET_SYNC_{minutes}")
 
+    # What the daily feed sends, then how many times a day.
+    sequential = user.feed_mode == "sequential"
+    builder.button(
+        text="🎲 Random" + ("" if sequential else " ✓"),
+        callback_data="SET_FEED_MODE_random",
+    )
+    builder.button(
+        text="📖 In order" + (" ✓" if sequential else ""),
+        callback_data="SET_FEED_MODE_sequential",
+    )
+    icon = "📖" if sequential else "🎲"
     for count, label in RANDOM_FEED_PRESETS:
         marker = " ✓" if (user.random_feed_count or 0) == count else ""
-        builder.button(text=f"🎲 {label}{marker}", callback_data=f"SET_RANDOM_{count}")
+        builder.button(text=f"{icon} {label}{marker}", callback_data=f"SET_RANDOM_{count}")
 
-    builder.adjust(2, 1, 1, 3, 3, 4)
+    builder.adjust(2, 1, 1, 3, 3, 2, 4)
     return builder.as_markup()
 
 

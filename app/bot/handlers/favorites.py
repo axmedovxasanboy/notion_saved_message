@@ -5,6 +5,7 @@ from aiogram import Bot
 from aiogram.types import CallbackQuery, Message
 
 from bot import keyboards
+from bot.handlers import tags
 from bot.model.bot_models import Channel
 from bot.services import bot_message_service, channel_service, favorites_service, user_service
 from bot.text_utils import esc
@@ -189,6 +190,7 @@ async def toggle_post_favorite(query: CallbackQuery, bot: Bot) -> None:
     await bot.answer_callback_query(
         query.id, text="Added to favorites." if now_favorite else "Removed from favorites.",
     )
+    await tags.require_tags(bot, str(query.message.chat.id), post.id)
 
 
 def _favorites_menu_text(user_id: int) -> str:

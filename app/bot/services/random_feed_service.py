@@ -1,5 +1,9 @@
-"""The daily random feed: N random posts pushed to the admin between 09:00 and
-21:00 local time, unprompted.
+"""The daily feed: N posts pushed to the admin between 09:00 and 21:00 local
+time, unprompted.
+
+*When* a post arrives is always random (see below). *Which* post arrives depends
+on the "feed mode" setting: a random pick, or the next one of the in-order queue
+kept by ``review_service``, repeated until the admin has tagged it.
 
 Design notes worth keeping:
 
@@ -38,7 +42,7 @@ from aiogram import Bot
 
 from bot import keyboards
 from bot.services import (
-    bot_message_service, favorites_service, random_service, user_service,
+    bot_message_service, favorites_service, random_service, review_service, user_service,
 )
 from container import services
 
@@ -119,23 +123,38 @@ def _minutes_late(slot: time, now: time) -> float:
     return to_min(now) - to_min(slot)
 
 
-async def _send_one(bot: Bot, chat_id: str) -> bool:
-    """Deliver a single random post. Returns True if something was sent."""
-    post = random_service.pick_random_post()
+async def send_one(bot: Bot, chat_id: str) -> bool:
+    """Deliver the post that is due now: for a slot of the day, or for a press of
+    "Keyingisi ▶️". Returns True if something was sent."""
+    sequential = review_service.is_sequential(user_service.get_user_by_chat_id(chat_id))
+    if sequential:
+        post = review_service.current_post(chat_id)
+    else:
+        post = random_service.pick_random_post()
     if post is None:
-        _log.info("Daily random: archive is empty, nothing to send")
+        _log.info(
+            "Daily feed: %s, nothing to send",
+            "every post is tagged" if sequential else "archive is empty",
+        )
         return False
 
     user = user_service.get_user_by_chat_id(chat_id)
     is_favorite = user is not None and favorites_service.is_post_favorite(user.id, post.id)
-    header = f"🎲 <b>Daily pick</b> — from {random_service.source_description(post)}"
+    source = random_service.source_description(post)
+    if sequential:
+        header = (
+            f"📖 <b>In order</b> — from {source} · {review_service.remaining()} left\n"
+            "<i>Comes back until you tag or delete it.</i>"
+        )
+    else:
+        header = f"🎲 <b>Daily pick</b> — from {source}"
 
     return await bot_message_service.send_post_message(
         bot, chat_id, post,
         is_favorite=is_favorite,
         header=header,
         reply_markup=keyboards.get_post_detail_keyboard(
-            post, is_favorite=is_favorite, include_random=True,
+            post, is_favorite=is_favorite, include_random=not sequential,
         ),
     )
 
@@ -181,7 +200,7 @@ async def _tick(bot: Bot, chat_id: str) -> None:
     user.random_feed_sent = sent + 1
     user_service.save_or_update_user(user=user)
 
-    delivered = await _send_one(bot, chat_id)
+    delivered = await send_one(bot, chat_id)
     _log.info(
         "Daily random: slot %d/%d at %s local -> %s",
         sent + 1, len(schedule), schedule[sent].strftime("%H:%M"),
@@ -190,10 +209,10 @@ async def _tick(bot: Bot, chat_id: str) -> None:
 
 
 async def random_feed_loop(bot: Bot) -> None:
-    """Background task: push the day's random posts at their scheduled times.
+    """Background task: push the day's posts at their scheduled times.
 
-    Reads the count fresh each cycle, so changing it in Settings takes effect
-    without a restart. Errors are logged and the loop keeps running.
+    Reads the count and mode fresh each cycle, so changing them in Settings takes
+    effect without a restart. Errors are logged and the loop keeps running.
     """
     chat_id = os.getenv("CHAT_ID")
     if not chat_id:

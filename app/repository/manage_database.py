@@ -110,6 +110,17 @@ class DatabaseManager:
                         'ALTER TABLE "user" ADD COLUMN random_feed_sent INTEGER '
                         'NOT NULL DEFAULT 0'
                     ))
+            if "feed_mode" not in existing:
+                with self._engine.begin() as conn:
+                    conn.execute(text(
+                        'ALTER TABLE "user" ADD COLUMN feed_mode VARCHAR '
+                        "NOT NULL DEFAULT 'random'"
+                    ))
+            if "review_post_id" not in existing:
+                with self._engine.begin() as conn:
+                    conn.execute(text(
+                        'ALTER TABLE "user" ADD COLUMN review_post_id INTEGER'
+                    ))
             username = next((c for c in columns if c["name"] == "username"), None)
             if username is not None and not username.get("nullable", True):
                 self._rebuild_user_table_nullable_username()
@@ -436,6 +447,39 @@ class DatabaseManager:
             post.last_shown_at = when
             session.add(post)
             session.commit()
+
+    # SEQUENTIAL FEED
+
+    def next_untagged_post(self, sort_order: str = "desc") -> "UserPosts | None":
+        """First post without any tag, channel by channel.
+
+        Channels go in list_channels() order and posts inside one in
+        list_posts_for_channel() order, so the feed walks the archive the way
+        the Channels screen shows it. Posts without a channel come last."""
+        date = UserPosts.original_post_date
+        by_date = (
+            (date.asc(), UserPosts.id.asc()) if sort_order == "asc"
+            else (date.desc(), UserPosts.id.desc())
+        )
+        with Session(self._engine) as session:
+            return session.exec(
+                select(UserPosts)
+                .outerjoin(Channel, Channel.id == UserPosts.channel_id)
+                .where(UserPosts.id.not_in(select(PostTag.post_id)))
+                .order_by(
+                    Channel.id.is_(None), Channel.name, Channel.id,
+                    date.is_(None), *by_date,
+                )
+                .limit(1)
+            ).first()
+
+    def count_untagged_posts(self) -> int:
+        from sqlalchemy import func
+        with Session(self._engine) as session:
+            return int(session.execute(
+                select(func.count(UserPosts.id))
+                .where(UserPosts.id.not_in(select(PostTag.post_id)))
+            ).scalar_one())
 
     # TAGS
 
